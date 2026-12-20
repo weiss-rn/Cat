@@ -1,0 +1,88 @@
+{
+  "abis": [
+    {
+      "abi": "arm64-v8a",
+      "all_graph_sha256": "fb96c8b96a206a03e3a13e8b3330b82648bae78555fdae0d5ecae7f1af5223f3",
+      "non_elf_and_symlink_entries_preserved": 153,
+      "patched_elf_verified": 345,
+      "startup_graph_sha256": "ecc8275ec5e1adac21b1353e1513ca0fcb97c03fa16da95cc432d0aa1cbd5f56"
+    },
+    {
+      "abi": "armeabi-v7a",
+      "all_graph_sha256": "6d0e0d35755193a3f6bc7e155e6bbec3ae18c96eec1a96f1bbd893431c15dbd7",
+      "non_elf_and_symlink_entries_preserved": 153,
+      "patched_elf_verified": 344,
+      "startup_graph_sha256": "a23485d8bcc7682423a3707f17c0a22ba7064900374b67b079128a0c8d55a515"
+    },
+    {
+      "abi": "x86",
+      "all_graph_sha256": "b229f2480d46b0ff9c03228f9c373c3e1c6d364bc7dbd8de0e2e43dad1f87df4",
+      "non_elf_and_symlink_entries_preserved": 153,
+      "patched_elf_verified": 344,
+      "startup_graph_sha256": "ef7ec77de249a7820e16d2c5719988a482192a6efc61f89046e00fa5aef9edf0"
+    },
+    {
+      "abi": "x86_64",
+      "all_graph_sha256": "bd2eb438f5e9489f0dbd7407d569638f9ae277959dd00f8ff8ea4bd4e1b2e1bd",
+      "non_elf_and_symlink_entries_preserved": 153,
+      "patched_elf_verified": 345,
+      "startup_graph_sha256": "ecc8275ec5e1adac21b1353e1513ca0fcb97c03fa16da95cc432d0aa1cbd5f56"
+    }
+  ],
+  "all_original_members_preserved": true,
+  "android_executed": false,
+  "artifact_snapshots": {
+    "ffmpeg/src/main/jniLibs/arm64-v8a/libffmpeg.so": {
+      "mtime_ns": 1795169789862418800,
+      "sha256": "9333a7a1cefca95532c7e656cf5eec49312c01083fea46a9bdc55daa87856018"
+    },
+    "ffmpeg/src/main/jniLibs/arm64-v8a/libffmpeg.zip.so": {
+      "mtime_ns": 1795169807807086100,
+      "sha256": "6092091fb8206245c8c08d8906e0a554d819fbad7e822b410fa2a64abdea0241"
+    },
+    "ffmpeg/src/main/jniLibs/arm64-v8a/libffprobe.so": {
+      "mtime_ns": 1795169789867415300,
+      "sha256": "06c9b41f42d6ce7459140ef02e92c56397c26b03a81cf96e43d46c2a7aaefbf4"
+    },
+    "ffmpeg/src/main/jniLibs/armeabi-v7a/libffmpeg.so": {
+      "mtime_ns": 1795169810898202000,
+      "sha256": "0d527ee51e9b85a26207f4ea95512a92d3fc18adfe53a72706a7fad2b59f4291"
+    },
+    "ffmpeg/src/main/jniLibs/armeabi-v7a/libffmpeg.zip.so": {
+      "mtime_ns": 1795169822722902900,
+      "sha256": "d4c88656f3145ff60a17e6e9b444e7adfdaaf7e4207eaa58886920a9fa5bfe62"
+    },
+    "ffmpeg/src/main/jniLibs/armeabi-v7a/libffprobe.so": {
+      "mtime_ns": 1795169810900561200,
+      "sha256": "9a405e55524fc4daec7df43b809804e2125b679e081a504e95b4da23d66659fa"
+    },
+    "ffmpeg/src/main/jniLibs/x86/libffmpeg.so": {
+      "mtime_ns": 1795169825182758200,
+      "sha256": "9ca5f92fbe7bd13b278ee286135751f7b8d6d1a1b9eeb4693ff1d6d140946703"
+    },
+    "ffmpeg/src/main/jniLibs/x86/libffmpeg.zip.so": {
+      "mtime_ns": 1795169843918562800,
+      "sha256": "4cd32fa9466f3e38ad600db5f9b9144dcf0179f358139aa88fc80bed508022e8"
+    },
+    "ffmpeg/src/main/jniLibs/x86/libffprobe.so": {
+      "mtime_ns": 1795169825186049700,
+      "sha256": "6dc26b79301d8d321839b5933d37b96f74d5a66b6954e64dcebf973868613659"
+    },
+    "ffmpeg/src/main/jniLibs/x86_64/libffmpeg.so": {
+      "mtime_ns": 1795169847261764600,
+      "sha256": "186392b57dcb29dca6f9a57c931ed2d6ef6529cca343035152f317e7c11d2ec5"
+    },
+    "ffmpeg/src/main/jniLibs/x86_64/libffmpeg.zip.so": {
+      "mtime_ns": 1795169867125205200,
+      "sha256": "1710c8cf0d3381c0354c7266a1fcef52934bf9d1eab41ca859dd0860267b54ce"
+    },
+    "ffmpeg/src/main/jniLibs/x86_64/libffprobe.so": {
+      "mtime_ns": 1795169847264773900,
+      "sha256": "3487ba9a55ecba6b55b885d02ae925ff2fc9830e1b642370c2996b928a95b682"
+    }
+  },
+  "elf_bytes_only_reviewed_runpath_spans_changed": true,
+  "idempotence_hash_and_mtime_tested": true,
+  "original_git_commit": "86eb2503d75e0cf43aecef252195c869969a54e0",
+  "schema": 1
+}

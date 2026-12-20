@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +63,7 @@ import com.junkfood.seal.download.Task.DownloadState.Idle
 import com.junkfood.seal.download.Task.DownloadState.Paused
 import com.junkfood.seal.download.Task.DownloadState.ReadyWithInfo
 import com.junkfood.seal.download.Task.DownloadState.Running
+import com.junkfood.seal.download.Task.DownloadState.WaitingForNetwork
 import com.junkfood.seal.ui.common.LocalFixedColorRoles
 import com.junkfood.seal.ui.component.ActionSheetItem
 import com.junkfood.seal.ui.component.ActionSheetPrimaryButton
@@ -134,6 +136,18 @@ private fun DeleteButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
         imageVector = Icons.Outlined.Delete,
         outlineColor = MaterialTheme.colorScheme.outlineVariant,
         text = stringResource(R.string.delete),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun PauseButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    ActionSheetPrimaryButton(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        imageVector = Icons.Rounded.Pause,
+        text = stringResource(R.string.queue_pause),
         onClick = onClick,
     )
 }
@@ -319,7 +333,14 @@ fun LazyListScope.ActionButtons(
         is FetchingInfo,
         ReadyWithInfo,
         Idle,
+        is WaitingForNetwork,
         is Running -> {
+            item(key = "PauseButton") {
+                PauseButton(modifier = Modifier.animateItem()) {
+                    onActionPost(task, UiAction.Pause)
+                    onDismissRequest()
+                }
+            }
             item(key = "CancelButton") {
                 CancelButton(modifier = Modifier.animateItem()) {
                     onActionPost(task, UiAction.Cancel)

@@ -71,7 +71,10 @@ android {
     }
 
     room { schemaDirectory("$projectDir/schemas") }
-    ksp { arg("room.incremental", "true") }
+    ksp {
+        arg("room.incremental", "true")
+        arg("room.generateKotlin", "true")
+    }
 
     androidComponents {
         onVariants { variant ->

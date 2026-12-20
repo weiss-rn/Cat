@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "reason": "Legacy shipped optional submodules absent from this archive. These are NOT startup dependencies. Preserve all existing entries; fixes require matching-ABI upstream packages, not feature pruning.",
+  "missing_needed": {
+    "libpulsecommon-17.0.so": [
+      "usr/lib/libpulse-mainloop-glib.so",
+      "usr/lib/libpulse-simple.so",
+      "usr/lib/libpulse.so"
+    ],
+    "libuuid.so": [
+      "usr/lib/libfdisk.so"
+    ]
+  },
+  "dangling_links": {
+    "usr/lib/libpulsecore-17.0.so": "pulseaudio/libpulsecore-17.0.so",
+    "usr/lib/libpulsecommon-17.0.so": "pulseaudio/libpulsecommon-17.0.so",
+    "usr/lib/libcli.so": "pulseaudio/modules/libcli.so",
+    "usr/lib/libprotocol-native.so": "pulseaudio/modules/libprotocol-native.so",
+    "usr/lib/libprotocol-simple.so": "pulseaudio/modules/libprotocol-simple.so",
+    "usr/lib/libprotocol-http.so": "pulseaudio/modules/libprotocol-http.so",
+    "usr/lib/libprotocol-cli.so": "pulseaudio/modules/libprotocol-cli.so",
+    "usr/lib/libwebrtc-util.so": "pulseaudio/modules/libwebrtc-util.so",
+    "usr/lib/v4l1compat.so": "libv4l/v4l1compat.so",
+    "usr/lib/v4l2convert.so": "libv4l/v4l2convert.so"
+  },
+  "perl_targets": {
+    "arm64-v8a": "perl5/5.42.2/aarch64-android/CORE/libperl.so",
+    "armeabi-v7a": "perl5/5.42.2/arm-android/CORE/libperl.so",
+    "x86": "perl5/5.42.2/i686-android/CORE/libperl.so",
+    "x86_64": "perl5/5.42.2/x86_64-android/CORE/libperl.so"
+  }
+}

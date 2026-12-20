@@ -18,6 +18,7 @@ import com.junkfood.seal.Downloader.toNotificationId
 import com.junkfood.seal.R
 import com.junkfood.seal.database.objects.CommandTemplate
 import com.junkfood.seal.database.objects.DownloadedVideoInfo
+import com.junkfood.seal.ui.page.settings.directory.checkDirectOutputPath
 import com.junkfood.seal.util.CookieUtil.enableCookies
 import com.junkfood.seal.util.FileUtil.getArchiveFile
 import com.junkfood.seal.util.FileUtil.getConfigFile
@@ -29,24 +30,34 @@ import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.util.PreferenceUtil.getInt
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateBoolean
+import com.junkfood.seal.util.storage.TransferProgress
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.util.Locale
 
 object DownloadUtil {
 
     private val jsonFormat = Json { ignoreUnknownKeys = true }
 
     private const val TAG = "DownloadUtil"
+
+    private fun transferStagingKey(taskId: String): String =
+        "task-" +
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(taskId.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
 
     const val BASENAME = "%(title).200B"
 
@@ -112,12 +123,14 @@ object DownloadUtil {
                     }
                 }
             }
-            execute(request, playlistURL).out.run {
-                val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(this)
-                if (playlistInfo.type != "playlist") {
-                    jsonFormat.decodeFromString<VideoInfo>(this)
-                } else playlistInfo
-            }
+            App.useNativeRuntime { execute(request, playlistURL) }
+                .out
+                .run {
+                    val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(this)
+                    if (playlistInfo.type != "playlist") {
+                        jsonFormat.decodeFromString<VideoInfo>(this)
+                    } else playlistInfo
+                }
         }
 
     @CheckResult
@@ -127,7 +140,7 @@ object DownloadUtil {
     ): Result<VideoInfo> =
         request.runCatching {
             val response: YoutubeDLResponse =
-                YoutubeDL.getInstance().execute(request, taskKey, null)
+                App.useNativeRuntime { YoutubeDL.getInstance().execute(request, taskKey, null) }
             jsonFormat.decodeFromString(response.out)
         }
 
@@ -138,6 +151,11 @@ object DownloadUtil {
         taskKey: String? = null,
         preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
     ): Result<VideoInfo> {
+        runCatching { App.ensureRuntimeReady() }
+            .exceptionOrNull()
+            ?.let {
+                return Result.failure(it)
+            }
         with(preferences) {
             val request =
                 YoutubeDLRequest(url).useBundledFfmpeg().apply {
@@ -164,13 +182,14 @@ object DownloadUtil {
                     if (autoSubtitle) {
                         addOption("--write-auto-subs")
                     }
-                    
+
                     // No player_skip or player_client to get all format types
-                    // Format ID consistency will be maintained through caching within the same session
+                    // Format ID consistency will be maintained through caching within the same
+                    // session
                     if (autoSubtitle && !autoTranslatedSubtitles) {
                         addOption("--extractor-args", "youtube:skip=translated_subs")
                     }
-                    
+
                     if (playlistIndex != null) {
                         addOption("--playlist-items", playlistIndex)
                         addOption("--dump-json")
@@ -191,8 +210,8 @@ object DownloadUtil {
      * Fetches a YouTube video's comments via yt-dlp's `--write-comments` + `--dump-single-json`
      * combo (skip-download so nothing is actually downloaded). [maxComments] is passed through
      * yt-dlp's YouTube extractor-args `max_comments` — without a cap, yt-dlp will happily try to
-     * page through every single comment on a viral video, which can take minutes and use a lot
-     * of data, so the Comment Downloader tool always sets a sane cap.
+     * page through every single comment on a viral video, which can take minutes and use a lot of
+     * data, so the Comment Downloader tool always sets a sane cap.
      */
     @CheckResult
     fun fetchCommentsFromUrl(
@@ -200,26 +219,32 @@ object DownloadUtil {
         maxComments: Int = 500,
         sortByTop: Boolean = true,
     ): Result<VideoInfo> {
-        val request = YoutubeDLRequest(url).useBundledFfmpeg().apply {
-            addOption("--skip-download")
-            addOption("--write-comments")
-            addOption("--dump-single-json")
-            addOption("--no-playlist")
-            addOption(
-                "--extractor-args",
-                "youtube:max_comments=$maxComments,all,all,all" +
-                    (if (sortByTop) ";comment_sort=top" else ""),
-            )
-            if (COOKIES.getBoolean()) {
-                val userAgentString =
-                    USER_AGENT_STRING.run { if (USER_AGENT.getBoolean()) getString() else "" }
-                enableCookies(userAgentString)
+        runCatching { App.ensureRuntimeReady() }
+            .exceptionOrNull()
+            ?.let {
+                return Result.failure(it)
             }
-            // Comment pagination alone can take a while on heavily-commented videos —
-            // more generous timeouts than the info-only fetch above so it isn't cut short.
-            addOption("-R", "3")
-            addOption("--socket-timeout", "20")
-        }
+        val request =
+            YoutubeDLRequest(url).useBundledFfmpeg().apply {
+                addOption("--skip-download")
+                addOption("--write-comments")
+                addOption("--dump-single-json")
+                addOption("--no-playlist")
+                addOption(
+                    "--extractor-args",
+                    "youtube:max_comments=$maxComments,all,all,all" +
+                        (if (sortByTop) ";comment_sort=top" else ""),
+                )
+                if (COOKIES.getBoolean()) {
+                    val userAgentString =
+                        USER_AGENT_STRING.run { if (USER_AGENT.getBoolean()) getString() else "" }
+                    enableCookies(userAgentString)
+                }
+                // Comment pagination alone can take a while on heavily-commented videos —
+                // more generous timeouts than the info-only fetch above so it isn't cut short.
+                addOption("-R", "3")
+                addOption("--socket-timeout", "20")
+            }
         return getVideoInfo(request)
     }
 
@@ -394,29 +419,30 @@ object DownloadUtil {
         }
     }
 
-
     /**
      * Points yt-dlp at the bundled ffmpeg executable.
      *
      * Without this yt-dlp searches PATH, finds nothing on Android, and aborts any request that
-     * shells out to ffmpeg with:
-     *     ERROR: Preprocessing: ffmpeg not found. Please install or provide the path using
-     *     --ffmpeg-location
+     * shells out to ffmpeg with: ERROR: Preprocessing: ffmpeg not found. Please install or provide
+     * the path using --ffmpeg-location
      *
      * The app ships ffmpeg as `libffmpeg.so` / `libffprobe.so` inside the APK's native library
      * directory, with the shared-library closure unzipped separately, so the binaries are only
-     * reachable by absolute path. A directory cannot be passed instead: yt-dlp would look for
-     * files named exactly `ffmpeg` and `ffprobe`, which the Android packager forbids.
+     * reachable by absolute path. A directory cannot be passed instead: yt-dlp would look for files
+     * named exactly `ffmpeg` and `ffprobe`, which the Android packager forbids.
      *
      * Applied to every request rather than only merging downloads, because the same lookup happens
      * on info probes too. yt-dlp keeps the last occurrence when the flag repeats, so this also
      * overrides any value the underlying library may supply.
      */
-    private fun YoutubeDLRequest.useBundledFfmpeg(): YoutubeDLRequest =
-        this.addOption("--ffmpeg-location", FFmpeg.binaryPath(context).absolutePath)
+    private fun YoutubeDLRequest.useBundledFfmpeg(): YoutubeDLRequest {
+        App.ensureRuntimeReady()
+        return this.addOption("--ffmpeg-location", FFmpeg.binaryPath(context).absolutePath)
+    }
 
     private fun YoutubeDLRequest.useDownloadArchive(): YoutubeDLRequest =
         this.addOption("--download-archive", context.getArchiveFile().absolutePath)
+
     private fun YoutubeDLRequest.enableAria2c(): YoutubeDLRequest {
         // FIX: addOption() builds a raw argv array — no shell quoting involved.
         // The old value  aria2c:"-x 8 ..."  passes literal " characters to yt-dlp.
@@ -448,21 +474,21 @@ object DownloadUtil {
     }
 
     /**
-     * Resilience options applied to actual downloads so a single transient failure
-     * (network blip, slow extractor, busy storage, rate-limit) retries instead of
-     * aborting. Reliable downloads across the many sites yt-dlp supports.
+     * Resilience options applied to actual downloads so a single transient failure (network blip,
+     * slow extractor, busy storage, rate-limit) retries instead of aborting. Reliable downloads
+     * across the many sites yt-dlp supports.
      *
      * NOTE: the retry COUNTS below match yt-dlp's current defaults (retries=10,
-     * fragment-retries=10, file-access-retries=3, extractor-retries=3). They are set
-     * explicitly so behaviour is stable even if upstream defaults change.
+     * fragment-retries=10, file-access-retries=3, extractor-retries=3). They are set explicitly so
+     * behaviour is stable even if upstream defaults change.
      *
-     * The real value-add is the BACK-OFF: by default yt-dlp sleeps 0s between retries,
-     * which hammers a struggling/rate-limiting server (HTTP 429) and often escalates
-     * into a temporary ban. Exponential back-off (1s, 2s, 4s … capped) lets the server
-     * recover and dramatically improves success on rate-limited / flaky sites.
+     * The real value-add is the BACK-OFF: by default yt-dlp sleeps 0s between retries, which
+     * hammers a struggling/rate-limiting server (HTTP 429) and often escalates into a temporary
+     * ban. Exponential back-off (1s, 2s, 4s … capped) lets the server recover and dramatically
+     * improves success on rate-limited / flaky sites.
      *
-     * Intentionally NOT applied to info-probe requests, which use their own tolerant
-     * but faster policy (see getPlaylistOrVideoInfo / fetchVideoInfoFromUrl).
+     * Intentionally NOT applied to info-probe requests, which use their own tolerant but faster
+     * policy (see getPlaylistOrVideoInfo / fetchVideoInfoFromUrl).
      */
     private fun YoutubeDLRequest.enableRetryOptions(): YoutubeDLRequest =
         this.addOption("--retries", "10")
@@ -499,13 +525,13 @@ object DownloadUtil {
                 } else {
                     applyFormatSorter(this, toFormatSorter())
                 }
-                
+
                 // No player_skip - format IDs selected by user are passed explicitly via -f flag
                 // This ensures correct format is downloaded regardless of client selection
                 if (downloadSubtitle && autoSubtitle && !autoTranslatedSubtitles) {
                     addOption("--extractor-args", "youtube:skip=translated_subs")
                 }
-                
+
                 if (downloadSubtitle) {
                     if (autoSubtitle) {
                         addOption("--write-auto-subs")
@@ -586,11 +612,12 @@ object DownloadUtil {
                     7 -> "+res"
                     else -> ""
                 }
-            val sorter = if (videoFormat == FORMAT_COMPATIBILITY) {
-                connectWithDelimiter(format, res, delimiter = ",")
-            } else {
-                connectWithDelimiter(res, format, delimiter = ",")
-            }
+            val sorter =
+                if (videoFormat == FORMAT_COMPATIBILITY) {
+                    connectWithDelimiter(format, res, delimiter = ",")
+                } else {
+                    connectWithDelimiter(res, format, delimiter = ",")
+                }
             return@run sorter
         }
 
@@ -619,12 +646,12 @@ object DownloadUtil {
         this.apply {
             with(preferences) {
                 addOption("-x")
-                
+
                 // No player_skip for audio - format ID explicitly passed
                 if (downloadSubtitle && autoSubtitle && !autoTranslatedSubtitles) {
                     addOption("--extractor-args", "youtube:skip=translated_subs")
                 }
-                
+
                 if (downloadSubtitle) {
                     addOption("--write-subs")
 
@@ -687,9 +714,8 @@ object DownloadUtil {
 
     @CheckResult
     fun writeDocsTextFile(videoInfo: VideoInfo): Result<String> = runCatching {
-        val safeTitle = videoInfo.title.ifBlank { "video" }
-            .replace(Regex("""[<>:"/\\|?*]"""), "_")
-            .take(100)
+        val safeTitle =
+            videoInfo.title.ifBlank { "video" }.replace(Regex("""[<>:"/\\|?*]"""), "_").take(100)
         val file = File(FileUtil.getDocsDirectory(), "$safeTitle - Info.txt")
         FileUtil.writeContentToFile(VideoInfoExportUtil.renderVideoInfoTxt(videoInfo), file)
         context.makeToast(R.string.docs_saved)
@@ -759,14 +785,21 @@ object DownloadUtil {
     }
 
     @CheckResult
-    fun downloadVideo(
+    suspend fun downloadVideo(
         videoInfo: VideoInfo? = null,
         playlistUrl: String = "",
         playlistItem: Int = 0,
         taskId: String,
         downloadPreferences: DownloadPreferences,
+        transferCallback: (TransferProgress) -> Unit = {},
         progressCallback: ((Float, Long, String) -> Unit)?,
     ): Result<List<String>> {
+        currentCoroutineContext().ensureActive()
+        runCatching { App.ensureRuntimeReady() }
+            .exceptionOrNull()
+            ?.let {
+                return Result.failure(it)
+            }
         if (videoInfo == null)
             return Result.failure(Throwable(context.getString(R.string.fetch_info_error_msg)))
 
@@ -809,10 +842,11 @@ object DownloadUtil {
                     if (useDownloadArchive) {
                         val archiveFile = context.getArchiveFile()
                         val archiveTarget = "${videoInfo.extractor} ${videoInfo.id}"
-                        val alreadyDownloaded = archiveFile.exists() &&
-                            archiveFile.bufferedReader().useLines { lines ->
-                                lines.any { it.trimEnd() == archiveTarget }
-                            }
+                        val alreadyDownloaded =
+                            archiveFile.exists() &&
+                                archiveFile.bufferedReader().useLines { lines ->
+                                    lines.any { it.trimEnd() == archiveTarget }
+                                }
                         if (alreadyDownloaded) {
                             return Result.failure(
                                 YoutubeDLException(
@@ -876,7 +910,10 @@ object DownloadUtil {
                     }
 
                     if (sdcard) {
-                        addOption("-P", context.getSdcardTempDir(videoInfo.id).absolutePath)
+                        addOption(
+                            "-P",
+                            context.getSdcardTempDir(transferStagingKey(taskId)).absolutePath,
+                        )
                     } else {
                         addOption("-P", pathBuilder.toString())
                     }
@@ -927,11 +964,22 @@ object DownloadUtil {
                 }
                 .runCatching {
                     val dlStartTime = System.currentTimeMillis()
-                    YoutubeDL.getInstance()
-                        .execute(request = this, processId = taskId, callback = progressCallback)
-                        .also { downloadTiming[0] = dlStartTime; downloadTiming[1] = System.currentTimeMillis() }
+                    App.useNativeRuntime {
+                            YoutubeDL.getInstance()
+                                .execute(
+                                    request = this,
+                                    processId = taskId,
+                                    callback = progressCallback,
+                                )
+                        }
+                        .also {
+                            downloadTiming[0] = dlStartTime
+                            downloadTiming[1] = System.currentTimeMillis()
+                        }
                 }
                 .onFailure { th ->
+                    if (th is CancellationException) throw th
+                    currentCoroutineContext().ensureActive()
                     return if (
                         sponsorBlock &&
                             th.message?.contains("Unable to communicate with SponsorBlock API") ==
@@ -943,8 +991,12 @@ object DownloadUtil {
                             videoInfo = videoInfo,
                             downloadPath = pathBuilder.toString(),
                             sdcardUri = sdcardUri,
-                            downloadTimeMillis = if (downloadTiming[0] > 0L) downloadTiming[1] - downloadTiming[0] else -1L,
+                            downloadTimeMillis =
+                                if (downloadTiming[0] > 0L) downloadTiming[1] - downloadTiming[0]
+                                else -1L,
                             averageSpeedBytesPerSec = computeAvgSpeed(videoInfo, downloadTiming),
+                            transferCallback = transferCallback,
+                            transferKey = transferStagingKey(taskId),
                         )
                     } else Result.failure(th)
                 }
@@ -953,19 +1005,24 @@ object DownloadUtil {
                 videoInfo = videoInfo,
                 downloadPath = pathBuilder.toString(),
                 sdcardUri = sdcardUri,
-                downloadTimeMillis = if (downloadTiming[0] > 0L) downloadTiming[1] - downloadTiming[0] else -1L,
+                downloadTimeMillis =
+                    if (downloadTiming[0] > 0L) downloadTiming[1] - downloadTiming[0] else -1L,
                 averageSpeedBytesPerSec = computeAvgSpeed(videoInfo, downloadTiming),
+                transferCallback = transferCallback,
+                transferKey = transferStagingKey(taskId),
             )
         }
     }
 
-    private fun onFinishDownloading(
+    private suspend fun onFinishDownloading(
         preferences: DownloadPreferences,
         videoInfo: VideoInfo,
         downloadPath: String,
         sdcardUri: String,
         downloadTimeMillis: Long = -1L,
         averageSpeedBytesPerSec: Long = -1L,
+        transferCallback: (TransferProgress) -> Unit = {},
+        transferKey: String = videoInfo.id,
     ): Result<List<String>> =
         preferences.run {
             val fileName =
@@ -977,22 +1034,27 @@ object DownloadUtil {
 
             Log.d(TAG, "onFinishDownloading: $fileName")
             if (sdcard) {
+                currentCoroutineContext().ensureActive()
+                transferCallback(TransferProgress(0, 0, 0L, 0L, null, "Preparing"))
                 moveFilesToSdcard(
                         sdcardUri = sdcardUri,
-                        tempPath = context.getSdcardTempDir(videoInfo.id),
+                        tempPath = context.getSdcardTempDir(transferKey),
+                        onProgress = transferCallback,
                     )
                     .onSuccess {
                         if (privateMode) {
                             return Result.success(emptyList())
                         } else if (splitByChapter) {
                             insertSplitChapterIntoHistory(
-                                videoInfo, it,
+                                videoInfo,
+                                it,
                                 downloadTimeMillis = downloadTimeMillis,
                                 averageSpeedBytesPerSec = averageSpeedBytesPerSec,
                             )
                         } else {
                             insertInfoIntoDownloadHistory(
-                                videoInfo, it,
+                                videoInfo,
+                                it,
                                 downloadTimeMillis = downloadTimeMillis,
                                 averageSpeedBytesPerSec = averageSpeedBytesPerSec,
                             )
@@ -1009,13 +1071,15 @@ object DownloadUtil {
                             Result.success(
                                 if (splitByChapter) {
                                     insertSplitChapterIntoHistory(
-                                        videoInfo, this,
+                                        videoInfo,
+                                        this,
                                         downloadTimeMillis = downloadTimeMillis,
                                         averageSpeedBytesPerSec = averageSpeedBytesPerSec,
                                     )
                                 } else {
                                     insertInfoIntoDownloadHistory(
-                                        videoInfo, this,
+                                        videoInfo,
+                                        this,
                                         downloadTimeMillis = downloadTimeMillis,
                                         averageSpeedBytesPerSec = averageSpeedBytesPerSec,
                                     )
@@ -1025,6 +1089,25 @@ object DownloadUtil {
             }
         }
 
+    /** Retry only the journaled final transfer; never start yt-dlp again after a move failure. */
+    suspend fun resumeFileTransfer(
+        videoInfo: VideoInfo,
+        taskId: String,
+        preferences: DownloadPreferences,
+        transferCallback: (TransferProgress) -> Unit = {},
+    ): Result<List<String>> {
+        check(preferences.sdcard) { "No external storage transfer to resume" }
+        currentCoroutineContext().ensureActive()
+        return onFinishDownloading(
+            preferences = preferences,
+            videoInfo = videoInfo,
+            downloadPath = "",
+            sdcardUri = preferences.sdcardUri,
+            transferCallback = transferCallback,
+            transferKey = transferStagingKey(taskId),
+        )
+    }
+
     @CheckResult
     fun executeCustomCommandTask(
         urlString: String,
@@ -1033,6 +1116,16 @@ object DownloadUtil {
         preferences: DownloadPreferences,
         progressCallback: ((Float, Long, String) -> Unit),
     ): Result<YoutubeDLResponse> {
+        runCatching {
+                App.ensureRuntimeReady()
+                require(checkDirectOutputPath(preferences.commandDirectory).canCommit) {
+                    context.getString(R.string.storage_direct_path_restricted)
+                }
+            }
+            .exceptionOrNull()
+            ?.let {
+                return Result.failure(it)
+            }
         val urlList = urlString.split(Regex("[\n ]")).filter { it.isNotBlank() }
 
         val request =
@@ -1064,8 +1157,10 @@ object DownloadUtil {
             }
 
         return runCatching {
-            YoutubeDL.getInstance()
-                .execute(request = request, processId = taskId, callback = progressCallback)
+            App.useNativeRuntime {
+                YoutubeDL.getInstance()
+                    .execute(request = request, processId = taskId, callback = progressCallback)
+            }
         }
     }
 
@@ -1075,6 +1170,10 @@ object DownloadUtil {
         downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
     ) {
         downloadPreferences.run {
+            App.ensureRuntimeReady()
+            require(checkDirectOutputPath(commandDirectory).canCommit) {
+                context.getString(R.string.storage_direct_path_restricted)
+            }
             val taskId = Downloader.makeKey(url = url, templateName = template.name)
             val notificationId = taskId.toNotificationId()
             val urlList = url.split(Regex("[\n ]")).filter { it.isNotBlank() }
@@ -1112,24 +1211,26 @@ object DownloadUtil {
             withContext(Dispatchers.Main) { onTaskStarted(template, url) }
             runCatching {
                     val response =
-                        YoutubeDL.getInstance().execute(request = request, processId = taskId) {
-                            progress,
-                            _,
-                            text ->
-                            NotificationUtil.makeNotificationForCustomCommand(
-                                notificationId = notificationId,
-                                taskId = taskId,
-                                progress = progress.toInt(),
-                                templateName = template.name,
-                                taskUrl = url,
-                                text = text,
-                            )
-                            Downloader.updateTaskOutput(
-                                template = template,
-                                url = url,
-                                line = text,
-                                progress = progress,
-                            )
+                        App.useNativeRuntime {
+                            YoutubeDL.getInstance().execute(
+                                request = request,
+                                processId = taskId,
+                            ) { progress, _, text ->
+                                NotificationUtil.makeNotificationForCustomCommand(
+                                    notificationId = notificationId,
+                                    taskId = taskId,
+                                    progress = progress.toInt(),
+                                    templateName = template.name,
+                                    taskUrl = url,
+                                    text = text,
+                                )
+                                Downloader.updateTaskOutput(
+                                    template = template,
+                                    url = url,
+                                    line = text,
+                                    progress = progress,
+                                )
+                            }
                         }
                     onTaskEnded(template, url, response.out + "\n" + response.err)
                 }

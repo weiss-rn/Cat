@@ -1,6 +1,7 @@
 # Build directories
 build/
 .gradle/
+.kotlin/
 
 # IDE files
 .idea/

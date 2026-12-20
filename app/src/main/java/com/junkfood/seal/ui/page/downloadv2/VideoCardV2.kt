@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -69,6 +70,8 @@ import com.junkfood.seal.download.Task.DownloadState.Idle
 import com.junkfood.seal.download.Task.DownloadState.Paused
 import com.junkfood.seal.download.Task.DownloadState.ReadyWithInfo
 import com.junkfood.seal.download.Task.DownloadState.Running
+import com.junkfood.seal.download.Task.DownloadState.WaitingForNetwork
+import com.junkfood.seal.download.Task.PauseReason
 import com.junkfood.seal.download.Task.RestartableAction
 import com.junkfood.seal.ui.common.AsyncImageImpl
 import com.junkfood.seal.ui.common.LocalDarkTheme
@@ -76,6 +79,12 @@ import com.junkfood.seal.ui.common.LocalFixedColorRoles
 import com.junkfood.seal.ui.common.motion.materialSharedAxisY
 import com.junkfood.seal.ui.component.GreenTonalPalettes
 import com.junkfood.seal.ui.theme.SealTheme
+import com.junkfood.seal.util.NETWORK_ANY
+import com.junkfood.seal.util.NETWORK_MOBILE_ONLY
+import com.junkfood.seal.util.NETWORK_TYPE_RESTRICTION
+import com.junkfood.seal.util.NETWORK_WIFI_ONLY
+import com.junkfood.seal.util.PreferenceUtil
+import com.junkfood.seal.util.PreferenceUtil.getInt
 import com.junkfood.seal.util.toDurationText
 import com.junkfood.seal.util.toFileSizeText
 import kotlinx.coroutines.Job
@@ -395,6 +404,49 @@ fun CardStateIndicator(modifier: Modifier = Modifier, downloadState: Task.Downlo
 }
 
 @Composable
+private fun networkWaitingText(): String =
+    stringResource(
+        when (if (LocalInspectionMode.current) NETWORK_ANY else NETWORK_TYPE_RESTRICTION.getInt()) {
+            NETWORK_WIFI_ONLY -> R.string.queue_waiting_wifi
+            NETWORK_MOBILE_ONLY -> R.string.queue_waiting_mobile
+            else -> R.string.queue_waiting_network
+        }
+    )
+
+@Composable
+private fun downloadStatusText(state: Task.DownloadState): String =
+    when (state) {
+        is WaitingForNetwork -> networkWaitingText()
+        is Paused ->
+            stringResource(
+                if (state.reason == PauseReason.User) R.string.queue_paused_by_user
+                else R.string.queue_paused_network
+            )
+        is Canceled -> stringResource(R.string.status_canceled)
+        is Completed -> stringResource(R.string.status_downloaded)
+        is Error ->
+            stringResource(
+                if (state.action == RestartableAction.Transfer) R.string.storage_transfer_failed
+                else R.string.status_error
+            )
+        is FetchingInfo -> stringResource(R.string.status_fetching_video_info)
+        Idle,
+        ReadyWithInfo ->
+            if (LocalInspectionMode.current || PreferenceUtil.isNetworkAvailableForDownload()) {
+                stringResource(R.string.status_enqueued)
+            } else networkWaitingText()
+        is Running ->
+            state.transferProgress?.let { transfer ->
+                state.progressText +
+                    (transfer.currentFile?.let { " · " + it.substringAfterLast('/') } ?: "")
+            }
+                ?: state.progressText.ifBlank {
+                    if (state.progress >= 0) "%.1f %%".format(state.progress * 100)
+                    else stringResource(R.string.status_downloading)
+                }
+    }
+
+@Composable
 fun ListItemStateText(
     modifier: Modifier = Modifier,
     isDarkTheme: Boolean = LocalDarkTheme.current.isDarkTheme(),
@@ -409,27 +461,11 @@ fun ListItemStateText(
         },
         contentKey = { it::class.simpleName },
     ) { downloadState ->
-        val text =
-            when (downloadState) {
-                is Paused -> stringResource(R.string.status_paused)
-                is Canceled -> stringResource(R.string.status_canceled)
-                is Completed -> stringResource(R.string.status_downloaded)
-                is Error -> stringResource(R.string.status_error)
-                is FetchingInfo -> stringResource(R.string.status_fetching_video_info)
-                Idle -> stringResource(R.string.status_enqueued)
-                ReadyWithInfo -> stringResource(R.string.status_enqueued)
-                is Running -> {
-                    val progress = downloadState.progress
-                    if (progress >= 0) {
-                        "%.1f %%".format(downloadState.progress * 100)
-                    } else {
-                        stringResource(R.string.status_downloading)
-                    }
-                }
-            }
+        val text = downloadStatusText(downloadState)
         Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
             when (downloadState) {
-                is Paused -> {
+                is Paused,
+                is WaitingForNetwork -> {
                     Icon(
                         imageVector = Icons.Rounded.Pause,
                         contentDescription = null,
@@ -469,11 +505,15 @@ fun ListItemStateText(
                 }
                 is Running -> {
                     val progress = downloadState.progress
-                    CircularProgressIndicator(
-                        progress = { progress },
-                        modifier = sizeModifier,
-                        strokeWidth = 2.5.dp,
-                    )
+                    if (progress < 0) {
+                        CircularProgressIndicator(modifier = sizeModifier, strokeWidth = 2.5.dp)
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = sizeModifier,
+                            strokeWidth = 2.5.dp,
+                        )
+                    }
                 }
             }
 
@@ -481,6 +521,8 @@ fun ListItemStateText(
 
             Text(
                 text = text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier,
                 style = MaterialTheme.typography.labelMedium.merge(letterSpacing = 0.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -498,17 +540,7 @@ private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task
     val textStyle = MaterialTheme.typography.labelSmall
     val contentColor = Color.White
 
-    val text =
-        when (downloadState) {
-            is Paused -> R.string.status_paused
-            is Canceled -> R.string.status_canceled
-            is Completed -> R.string.status_downloaded
-            is Error -> R.string.status_error
-            is FetchingInfo -> R.string.status_fetching_video_info
-            Idle -> R.string.status_enqueued
-            ReadyWithInfo -> R.string.status_enqueued
-            is Running -> R.string.status_downloading
-        }
+    val text = downloadStatusText(downloadState)
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         if (downloadState is Error) {
             Icon(
@@ -520,7 +552,9 @@ private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task
             Spacer(Modifier.width(4.dp))
         }
         Text(
-            text = stringResource(id = text),
+            text = text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier,
             style = textStyle,
             color = contentColor,
@@ -552,14 +586,23 @@ fun ActionButton(
                 onActionPost(UiAction.OpenFile(downloadState.filePath))
             }
         }
-        is FetchingInfo,
+        is FetchingInfo -> {
+            ProgressButton(modifier = modifier, progress = -1f) { onActionPost(UiAction.Pause) }
+        }
+        is WaitingForNetwork -> {
+            ProgressButton(modifier = modifier, progress = downloadState.progress ?: -1f) {
+                onActionPost(UiAction.Pause)
+            }
+        }
         ReadyWithInfo,
         Idle -> {
-            ProgressButton(modifier = modifier, progress = -1f) { onActionPost(UiAction.Cancel) }
+            ProgressButton(modifier = modifier, progress = -1f, isPause = false) {
+                onActionPost(UiAction.Cancel)
+            }
         }
         is Running -> {
             ProgressButton(modifier = modifier, progress = downloadState.progress) {
-                onActionPost(UiAction.Cancel)
+                onActionPost(UiAction.Pause)
             }
         }
     }
@@ -578,7 +621,7 @@ private fun ResumeButton(
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(onClickLabel = stringResource(R.string.resume), onClick = onClick)
     ) {
         if (progress != null) {
             CircularProgressIndicator(
@@ -590,8 +633,8 @@ private fun ResumeButton(
             )
         }
         Icon(
-            imageVector = Icons.Rounded.Download,
-            contentDescription = stringResource(R.string.restart),
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = stringResource(R.string.resume),
             modifier = Modifier.size(IconSize).align(Alignment.Center),
             tint = ActionButtonContentColor,
         )
@@ -608,7 +651,7 @@ fun RestartButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(onClickLabel = stringResource(R.string.restart), onClick = onClick)
     ) {
         Icon(
             imageVector = Icons.Rounded.RestartAlt,
@@ -639,7 +682,12 @@ private fun PlayVideoButton(modifier: Modifier = Modifier, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onClick: () -> Unit) {
+private fun ProgressButton(
+    modifier: Modifier = Modifier,
+    progress: Float,
+    isPause: Boolean = true,
+    onClick: () -> Unit,
+) {
     val animatedProgress by
         animateFloatAsState(
             progress,
@@ -654,7 +702,11 @@ private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onCli
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(
+                    onClickLabel =
+                        stringResource(if (isPause) R.string.queue_pause else R.string.cancel),
+                    onClick = onClick,
+                )
     ) {
         if (progress < 0) {
             CircularProgressIndicator(
@@ -672,7 +724,7 @@ private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onCli
             )
         }
         Icon(
-            imageVector = Icons.Rounded.Pause,
+            imageVector = if (isPause) Icons.Rounded.Pause else Icons.Outlined.Cancel,
             contentDescription = null,
             modifier = Modifier.align(Alignment.Center).size(IconSize),
             tint = ActionButtonContentColor,
