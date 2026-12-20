@@ -25,12 +25,12 @@ import com.junkfood.seal.ui.page.videolist.VideoListViewModel
 import com.junkfood.seal.util.AUDIO_DIRECTORY
 import com.junkfood.seal.util.COMMAND_DIRECTORY
 import com.junkfood.seal.util.CookieUtil
-import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.FileUtil
 import com.junkfood.seal.util.FileUtil.createEmptyFile
 import com.junkfood.seal.util.FileUtil.getCookiesFile
 import com.junkfood.seal.util.FileUtil.getExternalDownloadDirectory
 import com.junkfood.seal.util.FileUtil.getExternalPrivateDownloadDirectory
+import com.junkfood.seal.util.NativeRuntimeAccess
 import com.junkfood.seal.util.NotificationUtil
 import com.junkfood.seal.util.PreferenceUtil
 import com.junkfood.seal.util.PreferenceUtil.getString
@@ -89,9 +89,7 @@ class App : Application() {
 
         applicationScope.launch((Dispatchers.IO)) {
             try {
-                YoutubeDL.init(this@App)
-                FFmpeg.init(this@App)
-                Aria2c.init(this@App)
+                ensureRuntimeReady()
                 CookieUtil.getCookiesContentFromDatabase().getOrNull()?.let {
                     FileUtil.writeContentToFile(it, getCookiesFile())
                 }
@@ -131,6 +129,31 @@ class App : Application() {
         lateinit var applicationScope: CoroutineScope
         lateinit var connectivityManager: ConnectivityManager
         lateinit var packageInfo: PackageInfo
+
+        private val nativeRuntime =
+            NativeRuntimeAccess(
+                initialize = {
+                    YoutubeDL.init(context.applicationContext)
+                    Aria2c.init(context.applicationContext)
+                    FFmpeg.init(context.applicationContext)
+                },
+                ready = { FFmpeg.isInitialized },
+            )
+
+        fun ensureRuntimeReady() = nativeRuntime.ensureReady()
+
+        fun <T> useNativeRuntime(block: () -> T): T = nativeRuntime.use(block)
+
+        fun testNativeRuntime() =
+            nativeRuntime.inspect { FFmpeg.selfTest(context.applicationContext) }
+
+        fun repairNativeRuntime() =
+            nativeRuntime.maintain {
+                YoutubeDL.init(context.applicationContext)
+                Aria2c.init(context.applicationContext)
+                FFmpeg.repair(context.applicationContext)
+                FFmpeg.selfTest(context.applicationContext)
+            }
 
         var isServiceRunning = false
 

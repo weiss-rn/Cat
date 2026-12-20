@@ -6,11 +6,12 @@ import com.junkfood.seal.download.Task.ViewState
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.Format
 import com.junkfood.seal.util.VideoInfo
+import com.junkfood.seal.util.storage.TransferProgress
 import com.junkfood.seal.util.toHttpsUrl
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
-import kotlin.math.roundToInt
 
 private val TypeInfo.id: String
     get() =
@@ -20,8 +21,11 @@ private val TypeInfo.id: String
             TypeInfo.URL -> ""
         }
 
-private fun makeId(url: String, type: TypeInfo, preferences: DownloadUtil.DownloadPreferences): String =
-    "${url}_${type.id}_${preferences.hashCode()}_${System.currentTimeMillis()}"
+private fun makeId(
+    url: String,
+    type: TypeInfo,
+    preferences: DownloadUtil.DownloadPreferences,
+): String = "${url}_${type.id}_${preferences.hashCode()}_${System.currentTimeMillis()}"
 
 @Serializable
 data class Task(
@@ -91,17 +95,27 @@ data class Task(
             override val taskId: String,
             val progress: Float = PROGRESS_INDETERMINATE,
             val progressText: String = "",
+            val transferProgress: TransferProgress? = null,
         ) : DownloadState, Cancelable {
-            override val action: RestartableAction = RestartableAction.Download
+            override val action: RestartableAction
+                get() =
+                    if (transferProgress != null) RestartableAction.Transfer
+                    else RestartableAction.Download
         }
+
+        /** The process has exited; wait for connectivity without occupying a running slot. */
+        @Serializable
+        data class WaitingForNetwork(
+            override val action: RestartableAction,
+            val progress: Float? = null,
+        ) : DownloadState, Restartable
 
         @Serializable
         data class Paused(
             override val action: RestartableAction,
             val progress: Float? = null,
             val reason: PauseReason = PauseReason.User,
-        ) :
-            DownloadState, Restartable
+        ) : DownloadState, Restartable
 
         @Serializable
         data class Canceled(override val action: RestartableAction, val progress: Float? = null) :
@@ -122,10 +136,11 @@ data class Task(
         private val ordinal: Int
             get() =
                 when (this) {
-                    is Paused -> 4
-                    is Canceled -> 5
-                    is Error -> 6
-                    is Completed -> 7
+                    is WaitingForNetwork -> 4
+                    is Paused -> 5
+                    is Canceled -> 6
+                    is Error -> 7
+                    is Completed -> 8
                     Idle -> 3
                     is FetchingInfo -> 2
                     ReadyWithInfo -> 1
@@ -138,6 +153,8 @@ data class Task(
         @Serializable data object FetchInfo : RestartableAction
 
         @Serializable data object Download : RestartableAction
+
+        @Serializable data object Transfer : RestartableAction
     }
 
     @Serializable

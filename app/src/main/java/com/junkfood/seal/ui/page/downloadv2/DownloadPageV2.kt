@@ -34,10 +34,15 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingActionButton
@@ -78,7 +83,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +94,7 @@ import androidx.constraintlayout.compose.ConstraintLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.junkfood.seal.R
 import com.junkfood.seal.download.DownloaderV2
+import com.junkfood.seal.download.QueueAction
 import com.junkfood.seal.download.Task
 import com.junkfood.seal.download.Task.DownloadState.Canceled
 import com.junkfood.seal.download.Task.DownloadState.Completed
@@ -99,6 +104,7 @@ import com.junkfood.seal.download.Task.DownloadState.Idle
 import com.junkfood.seal.download.Task.DownloadState.Paused
 import com.junkfood.seal.download.Task.DownloadState.ReadyWithInfo
 import com.junkfood.seal.download.Task.DownloadState.Running
+import com.junkfood.seal.download.Task.DownloadState.WaitingForNetwork
 import com.junkfood.seal.ui.common.HapticFeedback.slightHapticFeedback
 import com.junkfood.seal.ui.common.LocalDarkTheme
 import com.junkfood.seal.ui.common.LocalFixedColorRoles
@@ -107,10 +113,10 @@ import com.junkfood.seal.ui.component.SealModalBottomSheet
 import com.junkfood.seal.ui.component.SelectionGroupDefaults
 import com.junkfood.seal.ui.component.SelectionGroupItem
 import com.junkfood.seal.ui.component.SelectionGroupRow
-import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.junkfood.seal.ui.page.downloadv2.configure.Config
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialog
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel
+import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.junkfood.seal.ui.page.downloadv2.configure.FormatPage
 import com.junkfood.seal.ui.page.downloadv2.configure.PlaylistSelectionPage
 import com.junkfood.seal.ui.page.downloadv2.configure.PreferencesMock
@@ -134,6 +140,7 @@ private const val TAG = "DownloadPageV2"
 enum class Filter {
     All,
     Downloading,
+    Paused,
     Canceled,
     Finished;
 
@@ -143,6 +150,7 @@ enum class Filter {
         when (this) {
             All -> stringResource(R.string.all)
             Downloading -> stringResource(R.string.status_downloading)
+            Paused -> stringResource(R.string.status_paused)
             Canceled -> stringResource(R.string.status_canceled)
             Finished -> stringResource(R.string.status_completed)
         }
@@ -159,6 +167,9 @@ enum class Filter {
                     is Running -> true
                     else -> false
                 }
+            }
+            Paused -> {
+                state is Task.DownloadState.Paused || state is WaitingForNetwork
             }
             Canceled -> {
                 state is Error || state is Task.DownloadState.Canceled
@@ -183,6 +194,8 @@ sealed interface UiAction {
     data object CopyVideoURL : UiAction
 
     data class OpenVideoURL(val url: String) : UiAction
+
+    data object Pause : UiAction
 
     data object Cancel : UiAction
 
@@ -215,9 +228,23 @@ fun DownloadPageV2(
             dialogViewModel.postAction(Action.ShowSheet())
         },
         onMenuOpen = onMenuOpen,
+        onQueueActionPost = { action ->
+            view.slightHapticFeedback()
+            val count = downloader.applyQueueAction(action)
+            if (action == QueueAction.ClearCompleted && count > 0) {
+                context.makeToast(
+                    context.resources.getQuantityString(
+                        R.plurals.queue_completed_cleared,
+                        count,
+                        count,
+                    )
+                )
+            }
+        },
     ) { task, action ->
         view.slightHapticFeedback()
         when (action) {
+            UiAction.Pause -> downloader.pause(task)
             UiAction.Cancel -> downloader.cancel(task)
             UiAction.Delete -> downloader.remove(task)
             UiAction.Resume -> downloader.restart(task)
@@ -320,11 +347,12 @@ fun DownloadPageImplV2(
     taskDownloadStateMap: SnapshotStateMap<Task, Task.State>,
     downloadCallback: () -> Unit = {},
     onMenuOpen: (() -> Unit) = {},
+    onQueueActionPost: (QueueAction) -> Unit = {},
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var activeFilter by remember { mutableStateOf(Filter.All) }
     val filteredMap by
-        remember(activeFilter) {
+        remember(activeFilter, taskDownloadStateMap) {
             derivedStateOf { taskDownloadStateMap.filter { activeFilter.predict(it.toPair()) } }
         }
     val scope = rememberCoroutineScope()
@@ -345,7 +373,7 @@ fun DownloadPageImplV2(
 
     LaunchedEffect(selectedTask, taskDownloadStateMap.size) {
         if (!taskDownloadStateMap.contains(selectedTask)) {
-            selectedTask == null
+            selectedTask = null
         }
     }
 
@@ -435,7 +463,7 @@ fun DownloadPageImplV2(
                             PaddingValues(start = 20.dp, end = 20.dp, bottom = 80.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    if (filteredMap.isNotEmpty()) {
+                    if (taskDownloadStateMap.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             val videoCount =
                                 filteredMap.count {
@@ -447,7 +475,15 @@ fun DownloadPageImplV2(
                                 audioCount = filteredMap.size - videoCount,
                                 isGridView = isGridView,
                                 onToggleView = { isGridView = !isGridView },
-                                onShowMenu = { context.makeToast("Not implemented yet!") },
+                                pausedCount =
+                                    taskDownloadStateMap.count { it.value.downloadState is Paused },
+                                failedCount =
+                                    taskDownloadStateMap.count { it.value.downloadState is Error },
+                                completedCount =
+                                    taskDownloadStateMap.count {
+                                        it.value.downloadState is Completed
+                                    },
+                                onQueueActionPost = onQueueActionPost,
                             )
                         }
                     }
@@ -505,10 +541,22 @@ fun DownloadPageImplV2(
         }
         if (filteredMap.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize()) {
-                DownloadQueuePlaceholder(
-                    modifier =
-                        Modifier.fillMaxHeight(0.4f).widthIn(max = 360.dp).align(Alignment.Center)
-                )
+                if (taskDownloadStateMap.isEmpty()) {
+                    DownloadQueuePlaceholder(
+                        modifier =
+                            Modifier.fillMaxHeight(0.4f)
+                                .widthIn(max = 360.dp)
+                                .align(Alignment.Center)
+                    )
+                } else {
+                    Text(
+                        text =
+                            stringResource(R.string.queue_no_matching_tasks, activeFilter.label()),
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
@@ -668,60 +716,97 @@ fun SubHeader(
     videoCount: Int = 0,
     audioCount: Int = 0,
     isGridView: Boolean = true,
+    pausedCount: Int = 0,
+    failedCount: Int = 0,
+    completedCount: Int = 0,
     onToggleView: () -> Unit,
-    onShowMenu: () -> Unit,
+    onQueueActionPost: (QueueAction) -> Unit,
 ) {
-    val text = buildString {
-        if (videoCount > 0) {
-            append(pluralStringResource(R.plurals.video_count, videoCount).format(videoCount))
-            if (audioCount > 0) {
-                append(", ")
+    var showQueueMenu by remember { mutableStateOf(false) }
+    val text =
+        buildString {
+                if (videoCount > 0) {
+                    append(
+                        pluralStringResource(R.plurals.video_count, videoCount).format(videoCount)
+                    )
+                    if (audioCount > 0) append(", ")
+                }
+                if (audioCount > 0)
+                    append(
+                        pluralStringResource(R.plurals.audio_count, audioCount).format(audioCount)
+                    )
             }
-        }
-        if (audioCount > 0) {
-            append(pluralStringResource(R.plurals.audio_count, audioCount).format(audioCount))
-        }
-    }
+            .ifEmpty { stringResource(R.string.queue_actions) }
 
     Row(
         modifier = modifier.padding(top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        Text(
+            text = text,
             modifier = Modifier.padding(start = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = text, style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.width(4.dp))
-        }
-
+            style = MaterialTheme.typography.labelLarge,
+        )
         Spacer(modifier = Modifier.weight(1f))
-
         FilledIconButton(
             onClick = onToggleView,
-            modifier = Modifier.clearAndSetSemantics {}.size(32.dp),
+            modifier = Modifier.size(32.dp),
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = containerColor),
         ) {
             Icon(
                 imageVector =
                     if (isGridView) Icons.AutoMirrored.Outlined.List else Icons.Outlined.GridView,
-                contentDescription = null,
+                contentDescription =
+                    stringResource(
+                        if (isGridView) R.string.queue_show_list else R.string.queue_show_grid
+                    ),
                 modifier = Modifier.size(16.dp),
             )
         }
-
         Spacer(Modifier.width(4.dp))
-
-        FilledIconButton(
-            onClick = onShowMenu,
-            modifier = Modifier.clearAndSetSemantics {}.size(32.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = containerColor),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.MoreVert,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
+        Box {
+            FilledIconButton(
+                onClick = { showQueueMenu = true },
+                modifier = Modifier.size(32.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = containerColor),
+            ) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = stringResource(R.string.queue_actions),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            DropdownMenu(expanded = showQueueMenu, onDismissRequest = { showQueueMenu = false }) {
+                QueueAction.entries.forEach { action ->
+                    val count =
+                        when (action) {
+                            QueueAction.ResumeAll -> pausedCount
+                            QueueAction.RetryFailed -> failedCount
+                            QueueAction.ClearCompleted -> completedCount
+                        }
+                    val label =
+                        when (action) {
+                            QueueAction.ResumeAll -> R.string.queue_resume_all
+                            QueueAction.RetryFailed -> R.string.queue_retry_failed
+                            QueueAction.ClearCompleted -> R.string.queue_clear_completed
+                        }
+                    val icon =
+                        when (action) {
+                            QueueAction.ResumeAll -> Icons.Outlined.PlayArrow
+                            QueueAction.RetryFailed -> Icons.Outlined.RestartAlt
+                            QueueAction.ClearCompleted -> Icons.Outlined.ClearAll
+                        }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(label, count)) },
+                        leadingIcon = { Icon(icon, contentDescription = null) },
+                        enabled = count > 0,
+                        onClick = {
+                            showQueueMenu = false
+                            onQueueActionPost(action)
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -755,6 +840,7 @@ internal class DownloadPageV2Test {
                                 val newDownloadState =
                                     when (state.downloadState) {
                                         is Paused -> Idle
+                                        is WaitingForNetwork -> Idle
                                         is Canceled -> Idle
                                         is Completed -> Idle
                                         is Error -> Idle

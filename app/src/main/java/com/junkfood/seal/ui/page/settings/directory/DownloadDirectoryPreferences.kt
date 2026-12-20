@@ -5,7 +5,6 @@ package com.junkfood.seal.ui.page.settings.directory
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -37,8 +36,8 @@ import androidx.compose.material.icons.outlined.SdCard
 import androidx.compose.material.icons.outlined.SnippetFolder
 import androidx.compose.material.icons.outlined.Spellcheck
 import androidx.compose.material.icons.outlined.TabUnselected
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -75,13 +74,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.PermissionStatus
 import com.google.accompanist.permissions.rememberPermissionState
 import com.junkfood.seal.App
 import com.junkfood.seal.R
 import com.junkfood.seal.ui.common.booleanState
-import com.junkfood.seal.ui.common.stringState
 import com.junkfood.seal.ui.component.BackButton
 import com.junkfood.seal.ui.component.ConfirmButton
 import com.junkfood.seal.ui.component.DialogSingleChoiceItem
@@ -113,15 +114,16 @@ import com.junkfood.seal.util.RESTRICT_FILENAMES
 import com.junkfood.seal.util.SDCARD_DOWNLOAD
 import com.junkfood.seal.util.SDCARD_URI
 import com.junkfood.seal.util.SHIZUKU_MOVE_ENABLED
-import com.junkfood.seal.util.ShizukuFileAccess
-import com.junkfood.seal.util.ShizukuFileAccess.ShizukuStatus
 import com.junkfood.seal.util.SUBDIRECTORY_EXTRACTOR
 import com.junkfood.seal.util.SUBDIRECTORY_PLAYLIST_TITLE
+import com.junkfood.seal.util.ShizukuFileAccess
+import com.junkfood.seal.util.ShizukuFileAccess.ShizukuStatus
+import com.junkfood.seal.util.storage.DestinationProbe
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
-import java.io.File
 
 private const val ytdlpOutputTemplateReference = "https://github.com/yt-dlp/yt-dlp#output-template"
 private val PublicDownloadsDirectory =
@@ -131,65 +133,11 @@ private val PublicDocumentDirectory =
 private const val ytdlpFilesystemReference = "https://github.com/yt-dlp/yt-dlp#filesystem-options"
 
 private fun String.isValidDirectory(): Boolean {
-    return isEmpty() || contains(PublicDownloadsDirectory) || contains(PublicDocumentDirectory)
-}
-
-/** Folders Android hides from the system picker and blocks normal writes to. */
-private val restrictedSegments = listOf("/Android/data", "/Android/obb")
-
-/**
- * True when [path] sits inside a restricted folder. Compared per segment so that a folder merely
- * *named* "data" — such as `/storage/emulated/0/Documents/data` — is not mistaken for the real one.
- */
-private fun isRestrictedPath(path: String): Boolean {
-    val normalized = path.replace('\\', '/').trimEnd('/')
-    return restrictedSegments.any { normalized.contains(it, ignoreCase = true) }
-}
-
-/** Outcome of checking a typed-in path before it is committed to preferences. */
-private sealed interface PathCheck {
-    /** Empty or only whitespace - nothing to validate. */
-    data object Blank : PathCheck
-
-    /** Path can be used as-is. */
-    data object Ok : PathCheck
-
-    /** Restricted folder, but Shizuku is enabled and granted, so the move will succeed. */
-    data object OkViaShizuku : PathCheck
-
-    /** Restricted folder with no Shizuku fallback - the download would fail on move. */
-    data object BlockedRestricted : PathCheck
-
-    /** Path does not exist, or exists but is not a writable directory. */
-    data object NotWritable : PathCheck
-}
-
-/**
- * Validates a typed path the way the download flow will actually use it.
- *
- * Restricted folders are only reachable through the Shizuku move, so they are reported as usable
- * solely when that fast path is genuinely available - permission alone is not enough, since the
- * toggle also has to be on. Everything else is checked with plain file permissions, which is what
- * the SAF fallback will be limited to.
- */
-private suspend fun checkPath(path: String): PathCheck {
-    if (path.isBlank()) return PathCheck.Blank
-
-    if (isRestrictedPath(path)) {
-        val shizukuReady =
-            SHIZUKU_MOVE_ENABLED.getBoolean() && ShizukuFileAccess.isReadyForFileOps()
-        return if (shizukuReady) PathCheck.OkViaShizuku else PathCheck.BlockedRestricted
-    }
-
-    val dir = File(path)
-    // A directory that does not exist yet is fine as long as its parent is writable, because the
-    // mover creates it. Only fail when no ancestor could ever be written to.
-    val probe = if (dir.isDirectory) dir else dir.parentFile
-    return when {
-        probe == null -> PathCheck.NotWritable
-        probe.isDirectory && probe.canWrite() -> PathCheck.Ok
-        else -> PathCheck.NotWritable
-    }
+    val normalized = replace('\\', '/').trimEnd('/')
+    return isBlank() ||
+        listOf(PublicDownloadsDirectory, PublicDocumentDirectory).any { root ->
+            normalized == root || normalized.startsWith("$root/")
+        }
 }
 
 enum class Directory {
@@ -231,20 +179,15 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
             )
         }
     var sdcardUri by remember { mutableStateOf(SDCARD_URI.getString()) }
-    var customCommandDirectory by COMMAND_DIRECTORY.stringState
+    var customCommandDirectory by remember { mutableStateOf(COMMAND_DIRECTORY.getString()) }
+    var customCommandDraft by remember { mutableStateOf(customCommandDirectory) }
 
     var sdcardDownload by remember { mutableStateOf(SDCARD_DOWNLOAD.getBoolean()) }
 
     var shizukuMoveEnabled by remember { mutableStateOf(SHIZUKU_MOVE_ENABLED.getBoolean()) }
     var shizukuStatus by remember { mutableStateOf(ShizukuFileAccess.currentStatus()) }
-    DisposableEffect(Unit) {
-        val permissionListener =
-            Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-                if (grantResult == PackageManager.PERMISSION_GRANTED)
-                    shizukuStatus = ShizukuFileAccess.currentStatus()
-            }
-        ShizukuFileAccess.addPermissionResultListener(permissionListener)
-        onDispose { ShizukuFileAccess.removePermissionResultListener(permissionListener) }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager())
     }
 
     var showClearTempDialog by remember { mutableStateOf(false) }
@@ -257,12 +200,103 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
     var showOutputTemplateDialog by remember { mutableStateOf(false) }
     var pathCheck by remember { mutableStateOf<PathCheck>(PathCheck.Blank) }
     var pathCheckInFlight by remember { mutableStateOf(false) }
+    val pathValidation = remember { LatestPathValidation() }
+    var pathCheckJob by remember { mutableStateOf<Job?>(null) }
+    var destinationProbe by remember { mutableStateOf<DestinationProbe?>(null) }
+    var destinationProbeError by remember { mutableStateOf<String?>(null) }
+    var destinationProbeInFlight by remember { mutableStateOf(false) }
+    var showDestinationProbe by remember { mutableStateOf(false) }
+    val probeValidation = remember { LatestPathValidation() }
+    var destinationProbeJob by remember { mutableStateOf<Job?>(null) }
+
+    fun validateCommandPath(path: String, commit: Boolean = false) {
+        pathCheckJob?.cancel()
+        val request = pathValidation.begin(path)
+        pathCheck = PathCheck.Blank
+        pathCheckInFlight = true
+        pathCheckJob =
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { checkDirectOutputPath(path) }
+                if (
+                    pathValidation.isCurrent(request) &&
+                        showCustomCommandDirectoryDialog &&
+                        customCommandDraft == request.path
+                ) {
+                    pathCheck = result
+                    pathCheckInFlight = false
+                    if (commit && result.canCommit) {
+                        customCommandDirectory = if (path.isBlank()) "" else path
+                        COMMAND_DIRECTORY.updateString(customCommandDirectory)
+                        showCustomCommandDirectoryDialog = false
+                        pathValidation.invalidate()
+                    }
+                }
+            }
+    }
+
+    fun dismissCommandPath() {
+        showCustomCommandDirectoryDialog = false
+        pathValidation.invalidate()
+        pathCheckJob?.cancel()
+        pathCheckInFlight = false
+    }
+
+    fun clearDestinationProbe() {
+        probeValidation.invalidate()
+        destinationProbeJob?.cancel()
+        destinationProbe = null
+        destinationProbeError = null
+        destinationProbeInFlight = false
+        showDestinationProbe = false
+    }
+
+    fun refreshStorageAccess() {
+        shizukuStatus = ShizukuFileAccess.currentStatus()
+        hasAllFilesAccess = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+        clearDestinationProbe()
+        if (showCustomCommandDirectoryDialog) validateCommandPath(customCommandDraft)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        // Refresh both granted and denied/revoked outcomes. Binder callbacks are dispatched to
+        // the composition scope so state mutation and request tickets stay on the main thread.
+        val permissionListener =
+            Shizuku.OnRequestPermissionResultListener { _, _ ->
+                scope.launch { refreshStorageAccess() }
+            }
+        val binderReceivedListener =
+            Shizuku.OnBinderReceivedListener { scope.launch { refreshStorageAccess() } }
+        val binderDeadListener =
+            Shizuku.OnBinderDeadListener { scope.launch { refreshStorageAccess() } }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshStorageAccess()
+        }
+        ShizukuFileAccess.addPermissionResultListener(permissionListener)
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderReceivedListener) }
+        runCatching { Shizuku.addBinderDeadListener(binderDeadListener) }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        refreshStorageAccess()
+        onDispose {
+            ShizukuFileAccess.removePermissionResultListener(permissionListener)
+            runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
+            runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            pathValidation.invalidate()
+            pathCheckJob?.cancel()
+            probeValidation.invalidate()
+            destinationProbeJob?.cancel()
+        }
+    }
 
     val storagePermission =
-        rememberPermissionState(permission = Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        rememberPermissionState(
+            permission = Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            onPermissionResult = { refreshStorageAccess() },
+        )
     val showDirectoryAlert =
         Build.VERSION.SDK_INT >= 30 &&
-            !Environment.isExternalStorageManager() &&
+            !hasAllFilesAccess &&
             (!audioDirectoryText.isValidDirectory() ||
                 !videoDirectoryText.isValidDirectory() ||
                 !customCommandDirectory.isValidDirectory())
@@ -279,27 +313,68 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                     }
                 }
             }
-        ) {
-            it?.let { uri ->
-                App.updateDownloadDir(uri, editingDirectory)
-                if (editingDirectory != Directory.SDCARD) {
-                    val path = FileUtil.getRealPath(uri)
-                    when (editingDirectory) {
-                        Directory.AUDIO -> {
-                            audioDirectoryText = path
-                        }
-
-                        Directory.VIDEO -> {
-                            videoDirectoryText = path
-                        }
-
-                        Directory.SDCARD -> {
-                            sdcardUri = uri.toString()
-                        }
-
-                        Directory.CUSTOM_COMMAND -> {
-                            customCommandDirectory = path
-                        }
+        ) { uri ->
+            if (uri != null) {
+                when (editingDirectory) {
+                    Directory.SDCARD -> {
+                        runCatching { App.updateDownloadDir(uri, Directory.SDCARD) }
+                            .onSuccess {
+                                // The SD branch used to be excluded by its enclosing condition.
+                                sdcardUri = uri.toString()
+                                sdcardDownload = true
+                                SDCARD_DOWNLOAD.updateBoolean(true)
+                                clearDestinationProbe()
+                            }
+                            .onFailure {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.storage_tree_permission_failed)
+                                    )
+                                }
+                            }
+                    }
+                    Directory.CUSTOM_COMMAND -> {
+                        // A document provider URI is not necessarily an app-readable file path.
+                        // Only the shared provider/volume/containment-checked resolver may map it.
+                        val request = pathValidation.begin(customCommandDraft)
+                        pathCheckJob?.cancel()
+                        pathCheckInFlight = true
+                        pathCheckJob =
+                            scope.launch {
+                                val path =
+                                    withContext(Dispatchers.IO) {
+                                        ShizukuFileAccess.resolveTreeUriRealPath(uri)
+                                    }
+                                if (
+                                    pathValidation.isCurrent(request) &&
+                                        showCustomCommandDirectoryDialog
+                                ) {
+                                    // Hand off this completed resolver job before starting
+                                    // validation,
+                                    // so cancelling the previous job cannot cancel the feedback
+                                    // snackbar.
+                                    pathCheckJob = null
+                                    if (path == null) {
+                                        validateCommandPath(customCommandDraft)
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(
+                                                R.string.storage_provider_no_direct_path
+                                            )
+                                        )
+                                    } else {
+                                        customCommandDraft = path
+                                        validateCommandPath(path)
+                                    }
+                                }
+                            }
+                    }
+                    Directory.AUDIO -> {
+                        App.updateDownloadDir(uri, Directory.AUDIO)
+                        audioDirectoryText = App.audioDownloadDir
+                    }
+                    Directory.VIDEO -> {
+                        App.updateDownloadDir(uri, Directory.VIDEO)
+                        videoDirectoryText = App.videoDownloadDir
                     }
                 }
             }
@@ -387,9 +462,9 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                         },
                     icon = Icons.Outlined.Folder,
                 ) {
-                    pathCheck = PathCheck.Blank
-                    pathCheckInFlight = false
+                    customCommandDraft = COMMAND_DIRECTORY.getString()
                     showCustomCommandDirectoryDialog = true
+                    validateCommandPath(customCommandDraft)
                 }
             }
             item {
@@ -412,6 +487,40 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                     onClick = { openDirectoryChooser(Directory.SDCARD) },
                 )
             }
+            if (sdcardUri.isNotEmpty()) {
+                item {
+                    PreferenceItem(
+                        title = stringResource(R.string.storage_destination_test),
+                        description = stringResource(R.string.storage_destination_test_desc),
+                        icon = Icons.Outlined.Terminal,
+                        enabled = !destinationProbeInFlight,
+                    ) {
+                        val selectedUri = sdcardUri
+                        val request = probeValidation.begin(selectedUri)
+                        destinationProbeJob?.cancel()
+                        destinationProbe = null
+                        destinationProbeError = null
+                        destinationProbeInFlight = true
+                        showDestinationProbe = true
+                        destinationProbeJob =
+                            scope.launch {
+                                val result = FileUtil.probeSdcardDestination(Uri.parse(selectedUri))
+                                if (
+                                    probeValidation.isCurrent(request) && sdcardUri == selectedUri
+                                ) {
+                                    destinationProbeInFlight = false
+                                    destinationProbe = result.getOrNull()
+                                    destinationProbeError =
+                                        result.exceptionOrNull()?.localizedMessage
+                                            ?: if (result.isFailure)
+                                                context.getString(R.string.storage_probe_unknown)
+                                            else null
+                                    shizukuStatus = ShizukuFileAccess.currentStatus()
+                                }
+                            }
+                    }
+                }
+            }
             item {
                 PreferenceItem(
                     title = stringResource(id = R.string.subdirectory),
@@ -423,9 +532,7 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                 }
             }
             if (sdcardDownload) {
-                item {
-                    PreferenceSubtitle(text = stringResource(R.string.shizuku))
-                }
+                item { PreferenceSubtitle(text = stringResource(R.string.shizuku)) }
                 item {
                     PreferenceSwitch(
                         title = stringResource(R.string.shizuku_move),
@@ -435,6 +542,8 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                         onClick = {
                             shizukuMoveEnabled = !shizukuMoveEnabled
                             PreferenceUtil.updateValue(SHIZUKU_MOVE_ENABLED, shizukuMoveEnabled)
+                            clearDestinationProbe()
+                            shizukuStatus = ShizukuFileAccess.currentStatus()
                         },
                     )
                 }
@@ -454,7 +563,9 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                             ),
                         icon = Icons.Outlined.Key,
                     ) {
-                        when (shizukuStatus) {
+                        val currentStatus = ShizukuFileAccess.currentStatus()
+                        shizukuStatus = currentStatus
+                        when (currentStatus) {
                             ShizukuStatus.NO_PERMISSION -> ShizukuFileAccess.requestPermission()
                             ShizukuStatus.NOT_INSTALLED,
                             ShizukuStatus.NOT_RUNNING -> {
@@ -516,6 +627,61 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
         }
     }
 
+    if (showDestinationProbe) {
+        AlertDialog(
+            onDismissRequest = { clearDestinationProbe() },
+            title = { Text(stringResource(R.string.storage_destination_test)) },
+            icon = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
+            confirmButton = { DismissButton { clearDestinationProbe() } },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.storage_probe_scope))
+                    if (destinationProbeInFlight) {
+                        Text(
+                            stringResource(R.string.storage_probe_running),
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                    destinationProbeError?.let { error ->
+                        Text(
+                            stringResource(R.string.storage_probe_failed, error),
+                            modifier = Modifier.padding(top = 12.dp),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    destinationProbe?.let { probe ->
+                        val unknown = stringResource(R.string.storage_probe_unknown)
+                        fun accessLabel(access: Boolean?): String =
+                            context.getString(
+                                when (access) {
+                                    true -> R.string.storage_probe_access_ok
+                                    false -> R.string.storage_probe_access_denied
+                                    null -> R.string.storage_probe_unknown
+                                }
+                            )
+                        Text(
+                            stringResource(
+                                R.string.storage_probe_report,
+                                probe.providerAuthority ?: unknown,
+                                probe.backend,
+                                probe.path
+                                    ?: context.getString(R.string.storage_probe_provider_only),
+                                accessLabel(probe.appAccess),
+                                probe.remoteUid?.toString() ?: unknown,
+                                accessLabel(probe.shizukuAccess),
+                                context.getString(
+                                    if (probe.cleanupComplete) R.string.storage_probe_cleanup_ok
+                                    else R.string.storage_probe_cleanup_failed
+                                ),
+                            ),
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                        Text(probe.detail, modifier = Modifier.padding(top = 12.dp))
+                    }
+                }
+            },
+        )
+    }
     if (showClearTempDialog) {
         AlertDialog(
             onDismissRequest = { showClearTempDialog = false },
@@ -571,7 +737,7 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
     }
     if (showCustomCommandDirectoryDialog) {
         AlertDialog(
-            onDismissRequest = { showCustomCommandDirectoryDialog = false },
+            onDismissRequest = { dismissCommandPath() },
             icon = { Icon(imageVector = Icons.Outlined.Folder, contentDescription = null) },
             title = {
                 Text(
@@ -580,13 +746,10 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                 )
             },
             confirmButton = {
-                ConfirmButton(
-                    // Only an affirmative check may commit. Staying disabled while the probe is in
-                    // flight avoids accepting a path that has not been validated yet.
-                    enabled = pathCheck == PathCheck.Ok || pathCheck == PathCheck.OkViaShizuku
-                ) {
-                    COMMAND_DIRECTORY.updateString(customCommandDirectory)
-                    showCustomCommandDirectoryDialog = false
+                ConfirmButton(enabled = !pathCheckInFlight && pathCheck.canCommit) {
+                    // Permissions and the directory may have changed since the displayed result.
+                    // Re-check the exact current draft; only this latest request may persist it.
+                    validateCommandPath(customCommandDraft, commit = true)
                 }
             },
             text = {
@@ -598,39 +761,34 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                     )
                     OutlinedTextField(
                         modifier = Modifier.padding(vertical = 8.dp),
-                        value = customCommandDirectory,
+                        value = customCommandDraft,
                         onValueChange = { newPath ->
-                            customCommandDirectory = newPath
-                            // Re-check off the main thread; file probes touch the disk and
-                            // restricted paths may need a Shizuku round trip. A stale result from
-                            // a previous keystroke must never enable confirm, so clear it first.
-                            pathCheck = PathCheck.Blank
-                            pathCheckInFlight = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) { checkPath(newPath) }
-                                pathCheck = result
-                                pathCheckInFlight = false
-                            }
+                            customCommandDraft = newPath
+                            validateCommandPath(newPath)
                         },
+                        isError = !pathCheckInFlight && !pathCheck.canCommit,
                         leadingIcon = { Text(text = "-P", fontFamily = FontFamily.Monospace) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     )
                     val (statusText, isError) =
-                        when (val check = pathCheck) {
-                            PathCheck.Blank ->
-                                stringResource(R.string.path_entry_desc) to false
+                        when (pathCheck) {
+                            PathCheck.Blank -> stringResource(R.string.path_entry_desc) to false
 
-                            PathCheck.Ok -> stringResource(R.string.path_entry_valid) to false
-                            PathCheck.OkViaShizuku ->
-                                stringResource(R.string.path_entry_valid) to false
-
+                            PathCheck.Ok ->
+                                stringResource(R.string.storage_direct_path_valid) to false
                             PathCheck.BlockedRestricted ->
-                                stringResource(R.string.path_entry_sensitive_blocked) to true
-
+                                stringResource(R.string.storage_direct_path_restricted) to true
+                            PathCheck.InvalidPath ->
+                                stringResource(R.string.storage_direct_path_invalid) to true
                             PathCheck.NotWritable ->
                                 stringResource(R.string.path_entry_invalid) to true
                         }
-                    if (!pathCheckInFlight) {
+                    if (pathCheckInFlight) {
+                        Text(
+                            stringResource(R.string.storage_path_checking),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        )
+                    } else {
                         Text(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                             text = statusText,
@@ -640,16 +798,12 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (isRestrictedPath(customCommandDirectory) &&
-                        !SHIZUKU_MOVE_ENABLED.getBoolean()
-                    ) {
-                        Text(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            text = stringResource(R.string.path_entry_sensitive_warning),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
+                    Text(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        text = stringResource(R.string.storage_direct_path_app_uid),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         OutlinedButtonChip(
                             modifier = Modifier.padding(end = 8.dp),
@@ -667,7 +821,7 @@ fun DownloadDirectoryPreferences(onNavigateBack: () -> Unit) {
                     }
                 }
             },
-            dismissButton = { DismissButton { showCustomCommandDirectoryDialog = false } },
+            dismissButton = { DismissButton { dismissCommandPath() } },
         )
     }
     if (showSubdirectoryDialog) {

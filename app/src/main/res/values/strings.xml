@@ -8,6 +8,66 @@
     <string name="download">Download</string>
     <string name="docs_saved">Video info saved as text file</string>
     <string name="status_paused">Paused</string>
+    <string name="storage_tree_permission_failed">Could not retain access to this folder. Choose it again and allow read/write access.</string>
+    <string name="storage_provider_no_direct_path">This document provider does not expose a safely resolved file path. Use a supported local folder for direct custom-command output, or the SD/SAF destination for regular downloads.</string>
+    <string name="storage_destination_test">Test destination access</string>
+    <string name="storage_destination_test_desc">Test the selected SAF folder and Shizuku backend with a unique tiny file, then remove it. Existing files are never overwritten.</string>
+    <string name="storage_probe_scope">SAF writes run as the app UID; Shizuku runs as a separate shell/root UID. yt-dlp still runs as the app UID. Access depends on the provider, Android version and device policy; Shizuku does not guarantee access to every Android/data or Android/obb folder. This test does not prove all future transfers will succeed.</string>
+    <string name="storage_probe_running">Testing destination access…</string>
+    <string name="storage_probe_failed">Destination test failed: %1$s</string>
+    <string name="storage_probe_unknown">Unknown / not tested</string>
+    <string name="storage_probe_access_ok">Test write succeeded</string>
+    <string name="storage_probe_access_denied">Unavailable / test write failed</string>
+    <string name="storage_probe_provider_only">No safely resolved direct path (provider access only)</string>
+    <string name="storage_probe_cleanup_ok">Temporary test files removed</string>
+    <string name="storage_probe_cleanup_failed">Cleanup incomplete — inspect details and remove only the named test file</string>
+    <string name="storage_probe_report">Provider: %1$s
+Selected backend: %2$s
+Resolved path: %3$s
+SAF/provider access (app UID): %4$s
+Shizuku remote UID: %5$s
+Shizuku destination access: %6$s
+Cleanup: %7$s</string>
+    <string name="storage_direct_path_valid">App-UID filesystem preflight passed. Access is checked again when saving; later writes can still fail.</string>
+    <string name="storage_direct_path_restricted">Restricted Android/data and Android/obb paths cannot be used for direct custom-command output. Shizuku file transfer does not elevate yt-dlp.</string>
+    <string name="storage_direct_path_invalid">Enter an absolute local folder path without invalid characters.</string>
+    <string name="storage_path_checking">Checking current app access…</string>
+    <string name="storage_direct_path_app_uid">Custom-command -P output is written directly by yt-dlp as the app UID, not by the Shizuku transfer backend.</string>
+    <string name="storage_transfer_preparing">Preparing storage transfer…</string>
+    <string name="storage_backend_generic">Storage</string>
+    <string name="storage_transfer_progress">Moving files %1$d/%2$d · %3$s</string>
+    <string name="storage_transfer_failed">Could not finish storage transfer — source files were retained</string>
+    <string name="native_tools">FFmpeg / FFprobe</string>
+    <string name="native_tools_test">Test native tools and library paths</string>
+    <string name="native_tools_test_desc">Run FFmpeg and FFprobe with the downloader environment and display their paths, versions, exit codes and linker errors.</string>
+    <string name="native_tools_repair">Repair extracted native libraries</string>
+    <string name="native_tools_repair_desc">Re-extract and validate the bundled shared libraries. Downloaded media and settings are not changed. Pause active downloads first.</string>
+    <string name="native_tools_running">Checking native tools…</string>
+    <string name="native_tools_busy">Pause downloads before repairing native libraries.</string>
+    <string name="native_tools_report">Native tool diagnostics</string>
+    <string name="native_tools_success">FFmpeg and FFprobe checks passed</string>
+    <string name="native_tools_failed">Native tool check failed — open the report for details</string>
+    <string name="native_tools_copy">Copy diagnostic report</string>
+    <string name="queue_pause">Pause</string>
+    <string name="queue_paused_by_user">Paused by you</string>
+    <string name="queue_paused_network">Paused after network loss</string>
+    <string name="queue_waiting_network">Waiting for network</string>
+    <string name="queue_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="queue_waiting_mobile">Waiting for mobile data</string>
+    <string name="queue_retrying">Retrying (%1$d/%2$d)…</string>
+    <string name="queue_resume_all">Resume all (%1$d)</string>
+    <string name="queue_retry_failed">Retry failed (%1$d)</string>
+    <string name="queue_clear_completed">Clear completed (%1$d)</string>
+    <string name="queue_actions">Queue actions</string>
+    <string name="queue_show_list">Show list view</string>
+    <string name="queue_show_grid">Show grid view</string>
+    <string name="queue_no_matching_tasks">No downloads in “%1$s”</string>
+    <string name="url_input_hint">Enter HTTP or HTTPS links, separated by spaces or newlines</string>
+    <string name="invalid_download_url">Enter at least one valid HTTP or HTTPS link</string>
+    <plurals name="queue_completed_cleared">
+        <item quantity="one">Removed %1$d completed task from the queue. Files and history were kept.</item>
+        <item quantity="other">Removed %1$d completed tasks from the queue. Files and history were kept.</item>
+    </plurals>
     <string name="directory_not_supported">This directory is not supported</string>
     <string name="url_empty">The link cannot be empty</string>
     <string name="extract_audio_summary">Download and save audio, instead of video</string>
@@ -206,7 +266,7 @@
     <string name="auto_resume_on_reconnect_desc">Automatically resume downloads that were paused when the network dropped, once the connection is restored</string>
     <string name="shizuku">Shizuku</string>
     <string name="shizuku_move">Move downloads with Shizuku</string>
-    <string name="shizuku_move_desc">Use Shizuku (ADB shell access) to move finished downloads to the SD card destination. Faster than the document provider and works for restricted folders. Falls back to the regular method when unavailable.</string>
+    <string name="shizuku_move_desc">Use Shizuku to transfer finished downloads to the selected SD/USB folder. Access and speed depend on device policy and storage. The provider method is used when needed; unfinished source files are retained on failure.</string>
     <string name="shizuku_status_title">Shizuku status</string>
     <string name="shizuku_status_ready">Running with permission — ready</string>
     <string name="shizuku_status_no_permission">Running, but permission not granted — tap to grant</string>

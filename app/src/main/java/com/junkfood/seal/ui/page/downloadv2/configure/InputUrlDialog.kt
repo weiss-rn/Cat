@@ -49,11 +49,11 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +76,7 @@ import com.junkfood.seal.ui.component.SealDialog
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.junkfood.seal.ui.theme.ErrorTonalPalettes
 import com.junkfood.seal.util.findURLsFromString
+import com.junkfood.seal.util.normalizeDownloadUrls
 
 @Composable
 fun InputUrlPage(
@@ -91,7 +92,11 @@ fun InputUrlPage(
     LaunchedEffect(Unit) {
         clipboardManager.getText()?.let {
             urlList.clear()
-            urlList.addAll(findURLsFromString(it.toString()).toSet())
+            urlList.addAll(
+                findURLsFromString(it.toString())
+                    .flatMap { link -> normalizeDownloadUrls(listOf(link)) }
+                    .distinct()
+            )
         }
     }
 
@@ -135,7 +140,9 @@ private fun InputUrlPageImpl(
     onActionPost: (Action) -> Unit,
 ) {
 
-    var url by remember { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf("") }
+    val inputUrls = remember(url) { normalizeDownloadUrls(listOf(url)) }
+    val invalidInput = url.isNotBlank() && inputUrls.isEmpty()
     var showPasteDialog by remember { mutableStateOf(false) }
     var showSavedUrlDialog by remember { mutableStateOf(false) }
 
@@ -151,6 +158,14 @@ private fun InputUrlPageImpl(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).padding(horizontal = 32.dp),
             label = { Text(stringResource(R.string.video_url)) },
             maxLines = 3,
+            isError = invalidInput,
+            supportingText = {
+                Text(
+                    stringResource(
+                        if (invalidInput) R.string.invalid_download_url else R.string.url_input_hint
+                    )
+                )
+            },
             trailingIcon = {
                 if (url.isNotEmpty()) {
                     ClearButton { url = "" }
@@ -205,14 +220,13 @@ private fun InputUrlPageImpl(
             }
 
             item(key = "saved urls") {
-                val addToSavedLinks by remember {
-                    derivedStateOf { url.isNotBlank() && !savedLinks.contains(url) }
-                }
+                val addToSavedLinks = inputUrls.any { it !in savedLinks }
                 if (addToSavedLinks || savedLinks.isNotEmpty()) {
                     SuggestionChip(
                         modifier = Modifier.animateItem(),
                         onClick = {
-                            if (addToSavedLinks) onSaveLink(url)
+                            if (addToSavedLinks)
+                                inputUrls.filterNot { it in savedLinks }.forEach(onSaveLink)
                             else {
                                 showSavedUrlDialog = true
                             }
@@ -256,8 +270,9 @@ private fun InputUrlPageImpl(
             FilledButtonWithIcon(
                 icon = Icons.AutoMirrored.Outlined.ArrowForward,
                 text = stringResource(R.string.proceed),
+                enabled = inputUrls.isNotEmpty(),
             ) {
-                onActionPost(Action.ProceedWithURLs(listOf(url)))
+                onActionPost(Action.ProceedWithURLs(inputUrls))
             }
         }
     }

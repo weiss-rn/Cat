@@ -6,21 +6,19 @@ import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
-import android.provider.DocumentsContract
 import android.util.Log
-import android.webkit.MimeTypeMap
 import androidx.annotation.CheckResult
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.junkfood.seal.App
 import com.junkfood.seal.App.Companion.context
 import com.junkfood.seal.R
-import com.junkfood.seal.util.PreferenceUtil.getBoolean
+import com.junkfood.seal.util.storage.DestinationProbe
+import com.junkfood.seal.util.storage.StorageTransfers
+import com.junkfood.seal.util.storage.TransferProgress
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import okhttp3.internal.closeQuietly
 
 const val AUDIO_REGEX = "(mp3|aac|opus|m4a)$"
 const val THUMBNAIL_REGEX = "\\.(jpg|png)$"
@@ -29,16 +27,7 @@ private const val PRIVATE_DIRECTORY_SUFFIX = ".Cat"
 
 object FileUtil {
     private val TEMP_SUFFIXES =
-        listOf(
-            ".part",
-            ".ytdl",
-            ".aria2",
-            ".tmp",
-            ".temp",
-            ".partial",
-            ".download",
-            ".info.json",
-        )
+        listOf(".part", ".ytdl", ".aria2", ".tmp", ".temp", ".partial", ".download", ".info.json")
 
     fun openFileFromResult(downloadResult: Result<List<String>>) {
         val filePaths = downloadResult.getOrNull()
@@ -146,65 +135,16 @@ object FileUtil {
             }
 
     @CheckResult
-    fun moveFilesToSdcard(tempPath: File, sdcardUri: String): Result<List<String>> {
-        // Fast path (opt-in): resolve the SAF tree URI to a real filesystem path and let a
-        // shell-UID `mv` do the work. This is both far faster than the SAF stream-copy below and
-        // the only way to reach restricted destinations (e.g. another app's Android/data).
-        // Any failure — Shizuku absent, permission revoked, command error — falls through to the
-        // SAF path so a download never dies because of the mover.
-        val shizukuDest =
-            if (SHIZUKU_MOVE_ENABLED.getBoolean() && ShizukuFileAccess.isReadyForFileOps()) {
-                ShizukuFileAccess.resolveTreeUriRealPath(Uri.parse(sdcardUri))
-            } else null
-        if (shizukuDest != null) {
-            val result = runBlocking {
-                ShizukuFileAccess.moveDirectoryContents(tempPath, shizukuDest)
-            }
-            if (result.isSuccess) {
-                tempPath.deleteRecursively()
-                return result
-            }
-            Log.w(
-                "FileUtil",
-                "Shizuku move failed, falling back to SAF: ${result.exceptionOrNull()}",
-            )
-        }
-        val uriList = mutableListOf<String>()
-        val destDir =
-            Uri.parse(sdcardUri).run {
-                DocumentsContract.buildDocumentUriUsingTree(
-                    this,
-                    DocumentsContract.getTreeDocumentId(this),
-                )
-            }
-        val res =
-            tempPath.runCatching {
-                walkTopDown().forEach {
-                    if (it.isDirectory) return@forEach
-                    val mimeType =
-                        MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) ?: "*/*"
+    suspend fun moveFilesToSdcard(
+        tempPath: File,
+        sdcardUri: String,
+        onProgress: (TransferProgress) -> Unit = {},
+    ): Result<List<String>> =
+        StorageTransfers.move(context, tempPath, Uri.parse(sdcardUri), onProgress)
 
-                    val destUri =
-                        DocumentsContract.createDocument(
-                            context.contentResolver,
-                            destDir,
-                            mimeType,
-                            it.name,
-                        ) ?: return@forEach
-
-                    val inputStream = it.inputStream()
-                    val outputStream =
-                        context.contentResolver.openOutputStream(destUri) ?: return@forEach
-                    inputStream.copyTo(outputStream)
-                    inputStream.closeQuietly()
-                    outputStream.closeQuietly()
-                    uriList.add(destUri.toString())
-                }
-                uriList
-            }
-        tempPath.deleteRecursively()
-        return res
-    }
+    /** Tests actual selected-provider and optional remote-UID write/read/cleanup capabilities. */
+    suspend fun probeSdcardDestination(treeUri: Uri): Result<DestinationProbe> =
+        StorageTransfers.probe(context, treeUri)
 
     fun clearTempFiles(downloadDir: File): Int {
         var count = 0
@@ -259,7 +199,12 @@ object FileUtil {
         if (!prefixMatch) return false
         if (name.length == baseName.length) return true
         val next = name[baseName.length]
-        return next == '.' || next == '_' || next == '-' || next == ' ' || next == '[' || next == '('
+        return next == '.' ||
+            next == '_' ||
+            next == '-' ||
+            next == ' ' ||
+            next == '[' ||
+            next == '('
     }
 
     private fun shouldDeleteTempFile(name: String): Boolean {
@@ -308,9 +253,9 @@ object FileUtil {
      * reproduced while the 2.6 MB `.webm` sat in the same directory. Each video getting its own
      * subdirectory guarantees the glob matches exactly one entry.
      *
-     * Kept inside app-private storage rather than the shared external temp dir so that other
-     * files already staged there cannot be picked up, and so no scoped-storage permission is
-     * needed on Android 11+.
+     * Kept inside app-private storage rather than the shared external temp dir so that other files
+     * already staged there cannot be picked up, and so no scoped-storage permission is needed on
+     * Android 11+.
      */
     fun Context.getPrivateTempDir(child: String): File {
         require(child.isNotBlank()) { "private temp dir requires a video id" }
@@ -324,8 +269,7 @@ object FileUtil {
         File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Cat")
             .also { it.mkdirs() }
 
-    fun getDocsDirectory(): File =
-        File(getExternalDownloadDirectory(), "docs").also { it.mkdirs() }
+    fun getDocsDirectory(): File = File(getExternalDownloadDirectory(), "docs").also { it.mkdirs() }
 
     internal fun getExternalPrivateDownloadDirectory() =
         File(
@@ -342,13 +286,14 @@ object FileUtil {
 
     fun File.createEmptyFile(fileName: String): Result<File> =
         this.runCatching {
-            mkdirs()
-            resolve(fileName).also { file ->
-                if (!file.exists() && !file.createNewFile()) {
-                    throw java.io.IOException("Failed to create file: ${file.absolutePath}")
+                mkdirs()
+                resolve(fileName).also { file ->
+                    if (!file.exists() && !file.createNewFile()) {
+                        throw java.io.IOException("Failed to create file: ${file.absolutePath}")
+                    }
                 }
             }
-        }.onFailure { it.printStackTrace() }
+            .onFailure { it.printStackTrace() }
 
     fun writeContentToFile(content: String, file: File): File = file.apply { writeText(content) }
 

@@ -8,6 +8,7 @@ import com.junkfood.seal.download.Task
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
 import com.junkfood.seal.util.VideoInfo
+import com.junkfood.seal.util.normalizeDownloadUrls
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,12 +109,28 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         }
     }
 
+    private fun validatedUrls(urlList: List<String>, single: Boolean = false): List<String>? {
+        val urls = normalizeDownloadUrls(urlList)
+        if (urls.isEmpty() || (single && urls.size != 1)) {
+            mSheetStateFlow.update {
+                SheetState.Error(
+                    Action.ShowSheet(),
+                    IllegalArgumentException("Enter at least one valid HTTP or HTTPS link"),
+                )
+            }
+            return null
+        }
+        return urls
+    }
+
     private fun proceedWithUrls(action: Action.ProceedWithURLs) {
-        mSheetStateFlow.update { SheetState.Configure(action.urlList) }
+        val urls = validatedUrls(action.urlList) ?: return
+        mSheetStateFlow.update { SheetState.Configure(urls) }
     }
 
     private fun fetchPlaylist(action: Action.FetchPlaylist) {
-        val (url, preferences) = action
+        val (rawUrl, preferences) = action
+        val url = validatedUrls(listOf(rawUrl), single = true)?.single() ?: return
 
         val job =
             viewModelScope.launch(Dispatchers.IO) {
@@ -147,7 +164,8 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
     }
 
     private fun fetchFormat(action: Action.FetchFormats) {
-        val (url, audioOnly, preferences) = action
+        val (rawUrl, audioOnly, preferences) = action
+        val url = validatedUrls(listOf(rawUrl), single = true)?.single() ?: return
 
         val job =
             viewModelScope.launch(Dispatchers.IO) {
@@ -178,7 +196,8 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         urlList: List<String>,
         preferences: DownloadUtil.DownloadPreferences,
     ) {
-        urlList.forEach { downloader.enqueue(Task(url = it, preferences = preferences)) }
+        val urls = validatedUrls(urlList) ?: return
+        urls.forEach { downloader.enqueue(Task(url = it, preferences = preferences)) }
         hideDialog()
     }
 
@@ -187,13 +206,15 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         template: CommandTemplate,
         preferences: DownloadUtil.DownloadPreferences,
     ) {
+        val urls = validatedUrls(listOf(url)) ?: return
         val task =
             Task(
-                url = url,
+                url = urls.joinToString("\n"),
                 type = Task.TypeInfo.CustomCommand(template = template),
                 preferences = preferences,
             )
         downloader.enqueue(task)
+        hideDialog()
     }
 
     private fun hideDialog() {
@@ -210,7 +231,9 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
     private fun showDialog(action: Action.ShowSheet) {
         val urlList = action.urlList
         if (!urlList.isNullOrEmpty()) {
-            mSheetStateFlow.update { SheetState.Configure(urlList) }
+            validatedUrls(urlList)?.let { urls ->
+                mSheetStateFlow.update { SheetState.Configure(urls) }
+            }
         } else {
             mSheetStateFlow.update { SheetState.InputUrl }
         }
