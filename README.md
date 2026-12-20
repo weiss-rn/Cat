@@ -38,7 +38,7 @@
 
 Some patches are taken from @Sealplus, plus my own patches.
 
-## Screenshots
+<!-- ## Screenshots
 
 > Placeholders — real captures coming soon. Swap each file in `screenshots/` to replace.
 
@@ -46,7 +46,7 @@ Some patches are taken from @Sealplus, plus my own patches.
 |---|---|---|
 | <img src="screenshots/shot-1.png" width="180" alt="screenshot 1" /> | <img src="screenshots/shot-2.png" width="180" alt="screenshot 2" /> | <img src="screenshots/shot-3.png" width="180" alt="screenshot 3" /> |
 | <img src="screenshots/shot-4.png" width="180" alt="screenshot 4" /> | <img src="screenshots/shot-5.png" width="180" alt="screenshot 5" /> | <img src="screenshots/shot-6.png" width="180" alt="screenshot 6" /> |
-| <img src="screenshots/shot-7.png" width="180" alt="screenshot 7" /> | <img src="screenshots/shot-8.png" width="180" alt="screenshot 8" /> | <img src="screenshots/shot-9.png" width="180" alt="screenshot 9" /> |
+| <img src="screenshots/shot-7.png" width="180" alt="screenshot 7" /> | <img src="screenshots/shot-8.png" width="180" alt="screenshot 8" /> | <img src="screenshots/shot-9.png" width="180" alt="screenshot 9" /> | -->
 
 ## To-do
 
